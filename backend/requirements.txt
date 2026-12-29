@@ -1,0 +1,31 @@
+# Web framework
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+
+# Database
+sqlalchemy==2.0.36
+psycopg[binary]==3.2.3
+alembic==1.14.0
+
+# Validation and settings
+pydantic==2.10.4
+pydantic-settings==2.7.0
+email-validator==2.2.0
+
+# Security
+PyJWT==2.10.1
+bcrypt==4.2.1
+python-multipart==0.0.20
+
+# Analytics stack
+pandas==2.2.3
+numpy==2.2.1
+scikit-learn==1.6.0
+statsmodels==0.14.4
+
+# Durable workflows
+temporalio==1.37.0; python_version >= "3.11"
+
+# Testing
+pytest==8.3.4
+httpx==0.28.1
