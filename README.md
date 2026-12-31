@@ -2,7 +2,7 @@
 
 Shoplytics is a retail business intelligence and analytics SaaS platform for small and medium-sized retail businesses. It is built as one React frontend, one FastAPI backend, and one central PostgreSQL database.
 
-**Current status: Stage 1 foundation milestone is complete.** Authentication, the shared application layout, the REST API conventions, the database schema and the analytics dependencies are in place. The eight analytics modules are not built yet.
+**Current status: Stage 1 foundation and Module 1 (Business Overview & Dashboard) are complete.** Authentication, the shared application layout, the REST API conventions, the database schema and the analytics dependencies are in place. The dashboard shows real KPIs, a revenue trend and recent transactions for the selected date range. The other analytics modules are not built yet.
 
 ## Architecture
 
@@ -38,7 +38,9 @@ backend/
     api/
       router.py             central /api/v1 router
       endpoints/auth.py     register, login, logout, me
+      endpoints/dashboard.py  overview, revenue-trend, recent-transactions
     services/auth_service.py
+    services/dashboard_service.py  SQL aggregation, KPI formulas, date ranges
     analytics/              reserved for sales, product, inventory, forecasting,
                             customer segmentation and recommendation logic
     utils/                  reserved for validators, file processing, calculations
@@ -51,10 +53,11 @@ frontend/
     components/             Logo, Alert, FormField, ProtectedRoute
     layouts/                AuthLayout, AppLayout (sidebar + header shell)
     pages/                  LoginPage, RegisterPage, NotFoundPage
-    modules/                dashboard (foundation shell) + empty folders for
+    modules/                dashboard (Module 1 dashboard) + empty folders for
                             sales, products, inventory, forecasting, customers,
                             recommendations, reports
-    services/               api.js (shared Axios instance), authService.js
+    services/               api.js (shared Axios instance), authService.js,
+                            dashboardService.js
     context/AuthContext.jsx session state, login/register/logout, /auth/me restore
     App.jsx, main.jsx
 ```
@@ -89,9 +92,14 @@ Implemented in this milestone:
 | POST | `/api/v1/auth/login` | Log in with email and password, return JWT |
 | POST | `/api/v1/auth/logout` | Revoke the current token |
 | GET | `/api/v1/auth/me` | Return the authenticated user and active business |
+| GET | `/api/v1/dashboard/overview` | KPI cards for a date range, with previous-period comparison |
+| GET | `/api/v1/dashboard/revenue-trend` | Revenue over time (daily, weekly or monthly) for a date range |
+| GET | `/api/v1/dashboard/recent-transactions` | Transactions in a date range, latest first, with pagination |
 | GET | `/health` | Check API and database connectivity |
 
-Endpoints planned for the next stages: dashboard, sales, products, inventory, forecasting, customers, recommendations and reports, at the paths agreed in the architecture plan.
+All dashboard endpoints accept `start_date` and `end_date` (UTC dates, inclusive) and default to the last 30 UTC days. Every query is scoped to the business of the authenticated user through `get_current_business`.
+
+Endpoints planned for the next stages: sales, products, inventory, forecasting, customers, recommendations and reports.
 
 ## Local setup
 
@@ -150,13 +158,29 @@ cd backend
 .venv/bin/python -m pytest
 ```
 
-The 12 tests cover health, register, login, `/auth/me`, logout revocation, duplicate email handling, input validation, wrong credentials, missing/invalid tokens, password hashing in the database, and separate businesses per user. Tests run against `shoplytics_test`.
+The 33 tests cover health, register, login, `/auth/me`, logout revocation, duplicate email handling, input validation, wrong credentials, missing/invalid tokens, password hashing in the database, separate businesses per user, and the dashboard (KPIs, gross profit, date filters, revenue trend granularity, transaction ordering and pagination, validation, authentication and business isolation). Tests run against `shoplytics_test`.
+
+## Dashboard module (Module 1)
+
+Endpoints: `/api/v1/dashboard/overview`, `/api/v1/dashboard/revenue-trend` and `/api/v1/dashboard/recent-transactions`. All calculations use SQL aggregation, not full-table loads.
+
+- **Timezone**: all date filters are UTC calendar days. A range includes sales from `start_date` 00:00 UTC to `end_date + 1 day` 00:00 UTC. The previous period has the same number of days and ends one day before `start_date`.
+- **Completed sales only**: sales with `status = 'completed'` count as orders. Cancelled and voided sales are excluded from KPIs and the trend. The recent transactions table shows all statuses so the order status column is meaningful.
+- **Total revenue** = SUM(`sales.total_amount`) for completed sales. `total_amount` is treated as the net amount after discount.
+- **Total orders** = COUNT of completed sales.
+- **Average order value** = revenue / completed orders. It is 0.00 when there are no orders.
+- **Gross profit** = revenue - COGS, where COGS = SUM(`sales_items.quantity * sales_items.unit_cost`) for items of completed sales. `unit_cost` is the historical cost saved on each sale item, so `products.cost_price` is never used. No schema change was needed. If a completed sale has no item rows, its cost is treated as zero and the API reports `orders_missing_cost_data`; the UI shows a note.
+- **Gross profit margin** = gross profit / revenue * 100. It is null when revenue is 0.
+- **Comparison**: `change_percent` = (current - previous) / |previous| * 100. It is null and `comparison_available` is false when the previous period has no completed sales (or a zero value). For the margin, this is the relative change of the margin percent.
+- **Revenue trend**: daily when the range is 31 days or fewer, weekly (weeks start on Monday) for 32 to 180 days, monthly for longer ranges. Every bucket in the range is returned; buckets without sales have zero revenue, so the chart has no fabricated values.
+- **Limitations**: the `sales` table has no payment status column, so `payment_status` is null and the UI shows "Not recorded". The business table has no currency column, so the UI formats money in INR (`₹`); change the constants in `frontend/src/modules/dashboard/formatters.js` when a currency setting is added.
 
 ## Roadmap
 
-1. **Foundation** - complete (this milestone).
-2. **Core modules** - Business Overview and Sales Intelligence, Product Intelligence, Inventory Intelligence.
-3. **Advanced analytics** - Demand Forecasting, Customer Intelligence, Business Recommendations.
-4. **Finalisation** - Reports, security checks, performance, deployment, documentation.
+1. **Foundation** - complete.
+2. **Business Overview & Dashboard (Module 1)** - complete.
+3. **Core modules** - Sales Intelligence, Product Intelligence, Inventory Intelligence.
+4. **Advanced analytics** - Demand Forecasting, Customer Intelligence, Business Recommendations.
+5. **Finalisation** - Reports, security checks, performance, deployment, documentation.
 
-Analytics dependencies (pandas, numpy, scikit-learn, statsmodels) and Plotly.js are installed and ready for the module stages. No analytical results are hardcoded in the UI. The dashboard shows only account and business data returned by `/api/v1/auth/me`.
+Analytics dependencies (pandas, numpy, scikit-learn, statsmodels) and Plotly.js are installed and ready for the module stages. No analytical results are hardcoded in the UI. The dashboard uses the installed Plotly.js (`plotly.js-dist-min` with `react-plotly.js`) for the revenue trend chart.
