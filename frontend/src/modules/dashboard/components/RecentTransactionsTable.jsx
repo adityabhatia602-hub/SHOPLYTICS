@@ -42,7 +42,8 @@ export default function RecentTransactionsTable({
             Recent transactions
           </h3>
           <p className="mt-1 text-sm text-muted">
-            Latest sales first. Cancelled and voided sales stay visible for reference.
+            Latest sales first. Times are shown in UTC. Cancelled and voided sales stay visible
+            for reference.
           </p>
         </div>
         {!loading && !error && data && (
@@ -89,7 +90,7 @@ export default function RecentTransactionsTable({
               <thead>
                 <tr className="border-b border-line text-[10px] font-bold tracking-[0.14em] text-muted uppercase">
                   <th scope="col" className="py-2.5 pr-4 font-bold">Order ID</th>
-                  <th scope="col" className="py-2.5 pr-4 font-bold">Date</th>
+                  <th scope="col" className="py-2.5 pr-4 font-bold">Date (UTC)</th>
                   <th scope="col" className="py-2.5 pr-4 font-bold">Customer</th>
                   <th scope="col" className="py-2.5 pr-4 text-right font-bold">Total</th>
                   <th scope="col" className="py-2.5 pr-4 font-bold">Payment</th>

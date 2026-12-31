@@ -39,6 +39,9 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthRes
 )
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
     user = auth_service.authenticate_user(db, payload.email, payload.password)
+    # Opportunistic cleanup: drop revoked-token records for expired tokens on
+    # each successful login. No external scheduler is needed.
+    auth_service.cleanup_expired_revoked_tokens(db)
     token, expires_at = auth_service.create_login_token(user)
     return AuthResponse(access_token=token, expires_at=expires_at, user=user)
 

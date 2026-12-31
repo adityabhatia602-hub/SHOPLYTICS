@@ -21,7 +21,7 @@ PostgreSQL (single central database, business_id isolation on every table)
 - **Modular monolith**: one backend app, one frontend app, one database.
 - **Layering**: `api/endpoints` handle HTTP only. `services` hold business logic. `analytics` holds analytical calculations (added per module). `models` and `schemas` define persistence and validation.
 - **Business isolation**: every business entity carries `business_id`. Endpoints that need business data use the `get_current_business` dependency, which derives the business from the JWT user. A client cannot choose another business by changing a URL parameter.
-- **Auth**: bcrypt password hashes, signed JWT access tokens with a `jti`. Logout stores the `jti` in `revoked_tokens`, so a logged-out token stops working immediately.
+- **Auth**: bcrypt password hashes, signed JWT access tokens with a `jti`. Logout stores the `jti` in `revoked_tokens`, so a logged-out token stops working immediately. Expired revoked-token rows are deleted by one indexed query on each successful login and logout. Unexpired revocations and rows without an expiry stay intact.
 - **Config**: environment variables loaded through `pydantic-settings`. Secrets are never committed.
 
 ## Project structure
@@ -45,7 +45,7 @@ backend/
                             customer segmentation and recommendation logic
     utils/                  reserved for validators, file processing, calculations
   tests/                    pytest + TestClient against PostgreSQL test DB
-  alembic/                  migrations (initial schema applied)
+  alembic/                  migrations (initial schema + nullable unit_cost applied)
   requirements.txt
   .env.example
 frontend/
@@ -72,11 +72,11 @@ Applied by the initial Alembic migration:
 - `products` (product_id, business_id, category_id, product_name, selling_price, cost_price, created_at)
 - `customers` (customer_id, business_id, customer_name, contact_information, created_at)
 - `sales` (sale_id, business_id, customer_id, sale_date, total_amount, discount, status, created_at)
-- `sales_items` (sales_item_id, sale_id, product_id, quantity, unit_price, unit_cost)
+- `sales_items` (sales_item_id, sale_id, product_id, quantity, unit_price, unit_cost nullable; NULL means the historical cost was not available, 0 is a recorded zero cost)
 - `inventory` (inventory_id, business_id, product_id, current_stock, reorder_level, updated_at; unique per business + product)
 - `stock_movements` (movement_id, business_id, product_id, movement_type, quantity, movement_date, notes)
 - `suppliers` (supplier_id, business_id, supplier_name, contact_information, created_at)
-- `revoked_tokens` (jti, expires_at, revoked_at)
+- `revoked_tokens` (jti, expires_at, revoked_at; expired rows are cleaned on login and logout)
 
 All primary keys are UUIDs. Foreign keys use `ON DELETE CASCADE` or `SET NULL` where appropriate, and transactional write paths use the SQLAlchemy session.
 
@@ -158,22 +158,22 @@ cd backend
 .venv/bin/python -m pytest
 ```
 
-The 33 tests cover health, register, login, `/auth/me`, logout revocation, duplicate email handling, input validation, wrong credentials, missing/invalid tokens, password hashing in the database, separate businesses per user, and the dashboard (KPIs, gross profit, date filters, revenue trend granularity, transaction ordering and pagination, validation, authentication and business isolation). Tests run against `shoplytics_test`.
+The 41 tests cover health, register, login, `/auth/me`, logout revocation, expired revoked-token cleanup, duplicate email handling, input validation, wrong credentials, missing/invalid tokens, password hashing in the database, separate businesses per user, and the dashboard (KPIs, gross profit with positive, zero, NULL and missing item costs, UTC midnight boundaries, timezone-aware sale dates, date filters, revenue trend granularity, transaction ordering and pagination, validation, authentication and business isolation). Tests run against `shoplytics_test`.
 
 ## Dashboard module (Module 1)
 
 Endpoints: `/api/v1/dashboard/overview`, `/api/v1/dashboard/revenue-trend` and `/api/v1/dashboard/recent-transactions`. All calculations use SQL aggregation, not full-table loads.
 
-- **Timezone**: all date filters are UTC calendar days. A range includes sales from `start_date` 00:00 UTC to `end_date + 1 day` 00:00 UTC. The previous period has the same number of days and ends one day before `start_date`.
+- **Timezone**: all date filters are UTC calendar days. A range includes sales from `start_date` 00:00 UTC to `end_date + 1 day` 00:00 UTC. The previous period has the same number of days and ends one day before `start_date`. API timestamps are timezone-aware and returned in UTC. The UI shows transaction times in UTC with a `UTC` label, so display and filters use the same day boundaries.
 - **Completed sales only**: sales with `status = 'completed'` count as orders. Cancelled and voided sales are excluded from KPIs and the trend. The recent transactions table shows all statuses so the order status column is meaningful.
 - **Total revenue** = SUM(`sales.total_amount`) for completed sales. `total_amount` is treated as the net amount after discount.
 - **Total orders** = COUNT of completed sales.
 - **Average order value** = revenue / completed orders. It is 0.00 when there are no orders.
-- **Gross profit** = revenue - COGS, where COGS = SUM(`sales_items.quantity * sales_items.unit_cost`) for items of completed sales. `unit_cost` is the historical cost saved on each sale item, so `products.cost_price` is never used. No schema change was needed. If a completed sale has no item rows, its cost is treated as zero and the API reports `orders_missing_cost_data`; the UI shows a note.
+- **Gross profit** = revenue - COGS, where COGS = SUM(`sales_items.quantity * sales_items.unit_cost`) for items of completed sales. `unit_cost` is the historical cost saved on each sale item, so `products.cost_price` is never used. A `unit_cost` of 0 is a valid recorded cost. A `NULL` `unit_cost` means the cost was missing when the sale was recorded. A completed sale has complete cost data when it has at least one item and no item has a NULL `unit_cost`. Sales with no item rows, or with any NULL item cost, are counted in `orders_missing_cost_data` and `has_complete_cost_data` is false; the UI shows a note. COGS adds only known item costs.
 - **Gross profit margin** = gross profit / revenue * 100. It is null when revenue is 0.
 - **Comparison**: `change_percent` = (current - previous) / |previous| * 100. It is null and `comparison_available` is false when the previous period has no completed sales (or a zero value). For the margin, this is the relative change of the margin percent.
-- **Revenue trend**: daily when the range is 31 days or fewer, weekly (weeks start on Monday) for 32 to 180 days, monthly for longer ranges. Every bucket in the range is returned; buckets without sales have zero revenue, so the chart has no fabricated values.
-- **Limitations**: the `sales` table has no payment status column, so `payment_status` is null and the UI shows "Not recorded". The business table has no currency column, so the UI formats money in INR (`₹`); change the constants in `frontend/src/modules/dashboard/formatters.js` when a currency setting is added.
+- **Revenue trend**: daily when the range is 31 days or fewer, weekly (weeks start on Monday) for 32 to 180 days, monthly for longer ranges. Every bucket in the range is returned; buckets without sales have zero revenue, so the chart has no fabricated values. Plotly.js is split into its own chunk and loaded only when the chart is shown, so the login and register pages do not download chart code.
+- **Limitations**: the `sales` table has no payment status column, so `payment_status` is null and the UI shows "Not recorded". Payment tracking is deferred to Module 2. The business table has no currency column, so the UI formats money in INR (`₹`); change the constants in `frontend/src/modules/dashboard/formatters.js` when a currency setting is added.
 
 ## Roadmap
 

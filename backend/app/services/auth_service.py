@@ -1,8 +1,8 @@
 """Authentication business logic: registration, login and token revocation."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -67,8 +67,26 @@ def create_login_token(user: User) -> tuple[str, datetime]:
     return token, expires_at
 
 
+def cleanup_expired_revoked_tokens(db: Session) -> int:
+    """Delete revoked-token records whose token has already expired.
+
+    Rows without an expiry time and rows that expire now or later are kept, so
+    an active revocation is never removed. Uses one indexed DELETE statement
+    on revoked_tokens.expires_at. Returns the number of deleted rows.
+    """
+    result = db.execute(
+        delete(RevokedToken).where(
+            RevokedToken.expires_at.is_not(None),
+            RevokedToken.expires_at < datetime.now(timezone.utc),
+        )
+    )
+    db.commit()
+    return int(result.rowcount or 0)
+
+
 def revoke_token(db: Session, jti: str, expires_at: datetime | None) -> None:
     """Record a token id as revoked so logout takes effect immediately."""
+    cleanup_expired_revoked_tokens(db)
     if db.get(RevokedToken, jti) is not None:
         return
     db.add(RevokedToken(jti=jti, expires_at=expires_at))

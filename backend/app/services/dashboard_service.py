@@ -16,6 +16,13 @@ Definitions
 * COGS = SUM(sales_items.quantity * sales_items.unit_cost) for the items of
   completed sales. unit_cost is the historical cost saved on each sale item
   when the sale was recorded. The current products.cost_price is never used.
+* Cost data: a NULL unit_cost means the historical cost was missing when the
+  sale was recorded. A recorded unit_cost of 0 is a valid, known zero cost.
+  A completed sale has complete cost data when it has at least one item and
+  no item has a NULL unit_cost. Sales with no item rows, or with any NULL
+  item cost, count as missing cost data. Missing cost is never silently
+  treated as zero: it is counted in orders_missing_cost_data and the API
+  reports has_complete_cost_data = false. COGS adds only known item costs.
 * Gross profit = Revenue - COGS.
 * Gross profit margin (%) = Gross profit / Revenue * 100. It is null when
   Revenue is 0.
@@ -30,7 +37,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import Date, and_, cast, func, literal_column, select
+from sqlalchemy import Date, and_, case, cast, func, literal_column, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppError
@@ -167,23 +174,31 @@ def _period_metrics(
     db: Session, business_id: uuid.UUID, date_range: DateRange
 ) -> PeriodMetrics:
     """Aggregate completed sales for one business and one date range."""
-    cogs_by_sale = (
+    items_by_sale = (
         select(
             SaleItem.sale_id.label("sale_id"),
+            func.count(SaleItem.sales_item_id).label("item_count"),
+            func.coalesce(
+                func.sum(case((SaleItem.unit_cost.is_(None), 1), else_=0)), 0
+            ).label("missing_cost_items"),
             func.sum(SaleItem.quantity * SaleItem.unit_cost).label("cogs"),
         )
         .group_by(SaleItem.sale_id)
         .subquery()
     )
+    has_complete_cost = and_(
+        items_by_sale.c.item_count > 0,
+        items_by_sale.c.missing_cost_items == 0,
+    )
     row = db.execute(
         select(
             func.count(Sale.sale_id),
             func.coalesce(func.sum(Sale.total_amount), 0),
-            func.coalesce(func.sum(cogs_by_sale.c.cogs), 0),
-            func.count(cogs_by_sale.c.cogs),
+            func.coalesce(func.sum(items_by_sale.c.cogs), 0),
+            func.coalesce(func.sum(case((has_complete_cost, 1), else_=0)), 0),
         )
         .select_from(Sale)
-        .outerjoin(cogs_by_sale, cogs_by_sale.c.sale_id == Sale.sale_id)
+        .outerjoin(items_by_sale, items_by_sale.c.sale_id == Sale.sale_id)
         .where(
             Sale.business_id == business_id,
             Sale.status == COMPLETED_STATUS,

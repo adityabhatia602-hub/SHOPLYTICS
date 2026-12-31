@@ -1,8 +1,12 @@
 """Tests for the authentication foundation."""
 
+from datetime import datetime, timedelta, timezone
+
 from sqlalchemy import select
 
+from app.models.revoked_token import RevokedToken
 from app.models.user import User
+from app.services import auth_service
 
 
 def auth_header(token: str) -> dict[str, str]:
@@ -71,6 +75,69 @@ def test_logout_revokes_token(client, registered_user):
         json={"email": payload["email"], "password": payload["password"]},
     )
     assert login.status_code == 200
+
+
+def test_cleanup_removes_only_expired_revoked_tokens(client, db_session):
+    now = datetime.now(timezone.utc)
+    db_session.add_all(
+        [
+            RevokedToken(jti="expired-jti", expires_at=now - timedelta(minutes=5)),
+            RevokedToken(jti="active-jti", expires_at=now + timedelta(minutes=30)),
+            RevokedToken(jti="no-expiry-jti", expires_at=None),
+        ]
+    )
+    db_session.commit()
+
+    deleted = auth_service.cleanup_expired_revoked_tokens(db_session)
+    assert deleted == 1
+    remaining = set(db_session.scalars(select(RevokedToken.jti)).all())
+    assert remaining == {"active-jti", "no-expiry-jti"}
+
+
+def test_login_and_logout_clean_expired_revoked_tokens(
+    client, db_session, registered_user
+):
+    payload, data = registered_user
+    first_token = data["access_token"]
+    logout = client.post("/api/v1/auth/logout", headers=auth_header(first_token))
+    assert logout.status_code == 200
+
+    now = datetime.now(timezone.utc)
+    db_session.add(
+        RevokedToken(jti="old-expired", expires_at=now - timedelta(minutes=10))
+    )
+    db_session.commit()
+
+    # A successful login runs the cleanup.
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": payload["email"], "password": payload["password"]},
+    )
+    assert login.status_code == 200, login.text
+    remaining = set(db_session.scalars(select(RevokedToken.jti)).all())
+    assert "old-expired" not in remaining
+    assert len(remaining) == 1
+    # The active revocation is still enforced after cleanup.
+    assert client.get(
+        "/api/v1/auth/me", headers=auth_header(first_token)
+    ).status_code == 401
+
+    # Logout of the new token cleans expired rows and keeps active ones.
+    second_token = login.json()["access_token"]
+    db_session.add(
+        RevokedToken(jti="another-expired", expires_at=now - timedelta(minutes=1))
+    )
+    db_session.commit()
+    second_logout = client.post(
+        "/api/v1/auth/logout", headers=auth_header(second_token)
+    )
+    assert second_logout.status_code == 200
+    remaining = set(db_session.scalars(select(RevokedToken.jti)).all())
+    assert "another-expired" not in remaining
+    assert len(remaining) == 2
+    assert client.get(
+        "/api/v1/auth/me", headers=auth_header(second_token)
+    ).status_code == 401
 
 
 def test_duplicate_email_returns_409(client, registered_user):

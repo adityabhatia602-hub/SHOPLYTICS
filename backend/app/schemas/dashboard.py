@@ -39,10 +39,16 @@ class KpiCard(BaseModel):
 
 class CostDataInfo(BaseModel):
     orders_with_cost_data: int = Field(
-        description="Completed orders that have at least one item with a saved unit cost."
+        description=(
+            "Completed orders with at least one item and no missing item cost. "
+            "A recorded unit_cost of 0 counts as known cost."
+        )
     )
     orders_missing_cost_data: int = Field(
-        description="Completed orders with no item cost data. Their cost is treated as zero."
+        description=(
+            "Completed orders with no item rows, or with any item that has a "
+            "NULL unit_cost. Gross profit uses only known item costs."
+        )
     )
     has_complete_cost_data: bool
 

@@ -40,13 +40,17 @@ export function formatDateOnly(isoDate) {
   });
 }
 
+// Dashboard dates and filters use UTC calendar days, so timestamps are shown
+// in UTC too. The explicit timeZone avoids browser-local conversion.
 export function formatDateTime(value) {
   if (!value) return "—";
-  return new Date(value).toLocaleString(undefined, {
+  const formatted = new Date(value).toLocaleString(undefined, {
     ...DATE_FORMAT,
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: "UTC",
   });
+  return `${formatted} UTC`;
 }
 
 export function formatRange(startDate, endDate) {
